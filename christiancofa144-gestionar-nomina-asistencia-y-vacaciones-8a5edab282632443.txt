@@ -1,0 +1,1439 @@
+Directory structure:
+└── christiancofa144-gestionar-nomina-asistencia-y-vacaciones/
+    ├── asistencias.php
+    ├── conexion.php
+    ├── empleados.php
+    ├── estilos.css
+    ├── index.php
+    ├── nomina.php
+    ├── reportes.php
+    ├── simular.php
+    └── vacaciones.php
+
+================================================
+FILE: asistencias.php
+================================================
+<?php
+require_once "conexion.php";
+$mensaje = "";
+
+if (isset($_GET["sim"]) && $_GET["sim"] === "ok") {
+    $mensaje = "Simulación completada: se registró asistencia y movimiento para " . ($_GET["emp"] ?? "un empleado") . ".";
+} elseif (isset($_GET["sim"]) && $_GET["sim"] === "error") {
+    $mensaje = "Error en simulación: " . ($_GET["msg"] ?? "no se pudo completar");
+}
+
+if ($_SERVER["REQUEST_METHOD"] === "POST") {
+    $idEmp = (int)$_POST["id_empleado"];
+    $fecha = $_POST["fecha"];
+    $entrada = $_POST["hora_entrada"] ?: null;
+    $salida = $_POST["hora_salida"] ?: null;
+    $retardo = (int)($_POST["minutos_retardo"] ?? 0);
+    $extra = (float)($_POST["horas_extra"] ?? 0);
+    $estatus = $_POST["estatus"];
+    $obs = trim($_POST["observaciones"]) ?: null;
+
+    $stmt = $conexion->prepare("
+        INSERT INTO asistencias (id_empleado, fecha, hora_entrada, hora_salida, minutos_retardo, horas_extra, estatus, observaciones)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+            hora_entrada = VALUES(hora_entrada),
+            hora_salida = VALUES(hora_salida),
+            minutos_retardo = VALUES(minutos_retardo),
+            horas_extra = VALUES(horas_extra),
+            estatus = VALUES(estatus),
+            observaciones = VALUES(observaciones)
+    ");
+    $stmt->bind_param("isssidss", $idEmp, $fecha, $entrada, $salida, $retardo, $extra, $estatus, $obs);
+
+    if ($stmt->execute()) {
+        $mensaje = "Asistencia guardada correctamente.";
+    } else {
+        $mensaje = "Error: " . $stmt->error;
+    }
+}
+
+$listaEmp = $conexion->query("SELECT id_empleado, codigo_empleado, nombre, apellido_paterno FROM empleados WHERE estatus = 'activo' ORDER BY id_empleado ASC");
+$asistencias = $conexion->query("
+    SELECT a.*, e.codigo_empleado, CONCAT(e.nombre, ' ', e.apellido_paterno) AS emp
+    FROM asistencias a
+    JOIN empleados e ON a.id_empleado = e.id_empleado
+    ORDER BY a.fecha DESC, a.id_asistencia DESC
+");
+?>
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Asistencias - Capital Humano</title>
+  <link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="marca">
+      <div class="marca-titulo">Capital Humano</div>
+      <div class="marca-sub">Nómina · Asistencia · Vacaciones</div>
+    </div>
+    <nav class="nav-lista">
+      <a href="index.php">Resumen general</a>
+      <a href="empleados.php">Empleados</a>
+      <a href="asistencias.php" class="activo">Asistencias</a>
+      <a href="vacaciones.php">Vacaciones</a>
+      <a href="nomina.php">Nómina</a>
+      <a href="reportes.php">Reportes PDF</a>
+    </nav>
+  </aside>
+
+  <main class="contenido">
+    <header class="encabezado">
+      <div>
+        <h1>Control de asistencia</h1>
+        <p>Entradas, salidas, retardos, faltas y horas extra</p>
+      </div>
+      <div class="fila-acciones">
+        <a href="simular.php?volver=asistencias.php" class="btn btn-simular">Simular movimientos</a>
+      </div>
+    </header>
+
+    <?php if ($mensaje): ?>
+      <div class="alerta"><?= htmlspecialchars($mensaje) ?></div>
+    <?php endif; ?>
+
+    <section class="tarjeta">
+      <div class="tarjeta-titulo">
+        <h2>Registrar asistencia</h2>
+      </div>
+      <form method="POST" class="form-grid">
+        <select name="id_empleado" required>
+          <option value="">Empleado...</option>
+          <?php while ($emp = $listaEmp->fetch_assoc()): ?>
+            <option value="<?= $emp['id_empleado'] ?>"><?= htmlspecialchars($emp['codigo_empleado'] . ' - ' . $emp['nombre'] . ' ' . $emp['apellido_paterno']) ?></option>
+          <?php endwhile; ?>
+        </select>
+        <input type="date" name="fecha" value="<?= date('Y-m-d') ?>" required>
+        <input type="time" name="hora_entrada" value="09:00">
+        <input type="time" name="hora_salida" value="18:00">
+        <input type="number" name="minutos_retardo" min="0" value="0" placeholder="Min. retardo">
+        <input type="number" step="0.5" name="horas_extra" min="0" value="0" placeholder="Horas extra">
+        <select name="estatus">
+          <option value="puntual">Puntual</option>
+          <option value="retardo">Retardo</option>
+          <option value="falta">Falta</option>
+          <option value="permiso">Permiso</option>
+          <option value="vacaciones">Vacaciones</option>
+          <option value="incapacidad">Incapacidad</option>
+        </select>
+        <input type="text" name="observaciones" placeholder="Observaciones">
+        <button type="submit" class="btn btn-primario">Guardar</button>
+      </form>
+    </section>
+
+    <section class="tarjeta">
+      <div class="tarjeta-titulo">
+        <h2>Registro de asistencias</h2>
+      </div>
+      <div class="tabla-responsive">
+        <table>
+          <thead>
+            <tr>
+              <th>Fecha</th><th>Código</th><th>Empleado</th><th>Entrada</th><th>Salida</th><th>Retardo</th><th>H. Extra</th><th>Estatus</th><th>Observaciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php while ($a = $asistencias->fetch_assoc()): ?>
+            <tr>
+              <td><?= $a['fecha'] ?></td>
+              <td><?= htmlspecialchars($a['codigo_empleado']) ?></td>
+              <td><?= htmlspecialchars($a['emp']) ?></td>
+              <td><?= $a['hora_entrada'] ?: '-' ?></td>
+              <td><?= $a['hora_salida'] ?: '-' ?></td>
+              <td><?= (int)$a['minutos_retardo'] ?> min</td>
+              <td><?= $a['horas_extra'] ?></td>
+              <td><span class="pill"><?= htmlspecialchars($a['estatus']) ?></span></td>
+              <td><?= htmlspecialchars($a['observaciones'] ?? '-') ?></td>
+            </tr>
+            <?php endwhile; ?>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>
+
+
+================================================
+FILE: conexion.php
+================================================
+<?php
+$host = "localhost";
+$usuario = "root";
+$password = "";
+$bd = "rrhh_nomina";
+
+$conexion = new mysqli($host, $usuario, $password, $bd);
+if ($conexion->connect_error) {
+    die("Error de conexión: " . $conexion->connect_error);
+}
+$conexion->set_charset("utf8mb4");
+
+
+================================================
+FILE: empleados.php
+================================================
+<?php
+require_once "conexion.php";
+$mensaje = "";
+
+if (isset($_GET["sim"]) && $_GET["sim"] === "ok") {
+    $mensaje = "Simulación completada: se agregó " . ($_GET["emp"] ?? "un empleado") . " con asistencia y nómina.";
+} elseif (isset($_GET["sim"]) && $_GET["sim"] === "error") {
+    $mensaje = "Error en simulación: " . ($_GET["msg"] ?? "no se pudo completar");
+}
+
+if ($_SERVER["REQUEST_METHOD"] === "POST") {
+    $codigo = trim($_POST["codigo_empleado"]);
+    $nombre = trim($_POST["nombre"]);
+    $paterno = trim($_POST["apellido_paterno"]);
+    $materno = trim($_POST["apellido_materno"]) ?: null;
+    $email = trim($_POST["email"]);
+    $ingreso = $_POST["fecha_ingreso"];
+    $idDepto = (int)$_POST["id_departamento"];
+    $idPuesto = (int)$_POST["id_puesto"];
+    $salario = (float)$_POST["salario_diario"];
+
+    $stmt = $conexion->prepare("
+        INSERT INTO empleados (
+            codigo_empleado, nombre, apellido_paterno, apellido_materno,
+            email, fecha_ingreso, id_departamento, id_puesto, salario_diario
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ");
+    $stmt->bind_param("ssssssiid", $codigo, $nombre, $paterno, $materno, $email, $ingreso, $idDepto, $idPuesto, $salario);
+
+    if ($stmt->execute()) {
+        $nuevoId = $conexion->insert_id;
+        $saldo = $conexion->prepare("
+            INSERT INTO saldos_vacaciones (id_empleado, anio_periodo, dias_asignados, dias_tomados, dias_pendientes_aprobacion)
+            VALUES (?, YEAR(CURDATE()), 12.00, 0.00, 0.00)
+        ");
+        $saldo->bind_param("i", $nuevoId);
+        $saldo->execute();
+        $mensaje = "Empleado registrado correctamente.";
+    } else {
+        $mensaje = "Error al guardar: " . $stmt->error;
+    }
+}
+
+$deptos = $conexion->query("SELECT id_departamento, nombre FROM departamentos WHERE activo = TRUE");
+$puestos = $conexion->query("SELECT id_puesto, nombre, salario_base_mensual FROM puestos WHERE activo = TRUE");
+$empleados = $conexion->query("
+    SELECT e.*, d.nombre AS depto, p.nombre AS puesto
+    FROM empleados e
+    JOIN departamentos d ON e.id_departamento = d.id_departamento
+    JOIN puestos p ON e.id_puesto = p.id_puesto
+    ORDER BY e.id_empleado ASC
+");
+?>
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Empleados - Capital Humano</title>
+  <link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="marca">
+      <div class="marca-titulo">Capital Humano</div>
+      <div class="marca-sub">Nómina · Asistencia · Vacaciones</div>
+    </div>
+    <nav class="nav-lista">
+      <a href="index.php">Resumen general</a>
+      <a href="empleados.php" class="activo">Empleados</a>
+      <a href="asistencias.php">Asistencias</a>
+      <a href="vacaciones.php">Vacaciones</a>
+      <a href="nomina.php">Nómina</a>
+      <a href="reportes.php">Reportes PDF</a>
+    </nav>
+  </aside>
+
+  <main class="contenido">
+    <header class="encabezado">
+      <div>
+        <h1>Gestión de empleados</h1>
+        <p>Alta de personal, asignación de área y salario diario</p>
+      </div>
+      <div class="fila-acciones">
+        <a href="simular.php?volver=empleados.php" class="btn btn-simular">Simular movimientos</a>
+      </div>
+    </header>
+
+    <?php if ($mensaje): ?>
+      <div class="alerta"><?= htmlspecialchars($mensaje) ?></div>
+    <?php endif; ?>
+
+    <section class="tarjeta">
+      <div class="tarjeta-titulo">
+        <h2>Registrar empleado</h2>
+      </div>
+      <form method="POST" class="form-grid">
+        <input type="text" name="codigo_empleado" placeholder="Código (ej. EMP-007)" required>
+        <input type="text" name="nombre" placeholder="Nombre" required>
+        <input type="text" name="apellido_paterno" placeholder="Apellido paterno" required>
+        <input type="text" name="apellido_materno" placeholder="Apellido materno">
+        <input type="email" name="email" placeholder="Correo electrónico" required>
+        <input type="date" name="fecha_ingreso" value="<?= date('Y-m-d') ?>" required>
+        <select name="id_departamento" required>
+          <option value="">Departamento...</option>
+          <?php while ($d = $deptos->fetch_assoc()): ?>
+            <option value="<?= $d['id_departamento'] ?>"><?= htmlspecialchars($d['nombre']) ?></option>
+          <?php endwhile; ?>
+        </select>
+        <select name="id_puesto" required>
+          <option value="">Puesto...</option>
+          <?php while ($p = $puestos->fetch_assoc()): ?>
+            <option value="<?= $p['id_puesto'] ?>"><?= htmlspecialchars($p['nombre']) ?></option>
+          <?php endwhile; ?>
+        </select>
+        <input type="number" step="0.01" name="salario_diario" placeholder="Salario diario" required>
+        <button type="submit" class="btn btn-primario">Guardar empleado</button>
+      </form>
+    </section>
+
+    <section class="tarjeta">
+      <div class="tarjeta-titulo">
+        <h2>Lista de empleados</h2>
+      </div>
+      <div class="tabla-responsive">
+        <table>
+          <thead>
+            <tr>
+              <th>Código</th><th>Nombre</th><th>Departamento</th><th>Puesto</th><th>Ingreso</th><th>Salario diario</th><th>Estatus</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php while ($e = $empleados->fetch_assoc()): ?>
+            <tr>
+              <td><strong><?= htmlspecialchars($e['codigo_empleado']) ?></strong></td>
+              <td><?= htmlspecialchars($e['nombre'] . ' ' . $e['apellido_paterno'] . ' ' . ($e['apellido_materno'] ?? '')) ?></td>
+              <td><?= htmlspecialchars($e['depto']) ?></td>
+              <td><?= htmlspecialchars($e['puesto']) ?></td>
+              <td><?= $e['fecha_ingreso'] ?></td>
+              <td>$<?= number_format((float)$e['salario_diario'], 2) ?></td>
+              <td><span class="pill"><?= htmlspecialchars($e['estatus']) ?></span></td>
+            </tr>
+            <?php endwhile; ?>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>
+
+
+================================================
+FILE: estilos.css
+================================================
+:root {
+  --fondo: #f4f6f9;
+  --tarjeta: #ffffff;
+  --borde: #e2e8f0;
+  --texto: #0f172a;
+  --muted: #64748b;
+  --principal: #1e293b;
+  --principal-hover: #334155;
+  --suave: #f8fafc;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: "Segoe UI", Roboto, Arial, sans-serif;
+  background: var(--fondo);
+  color: var(--texto);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.layout {
+  display: flex;
+  min-height: 100vh;
+}
+
+/* MENÚ LATERAL IZQUIERDO */
+.sidebar {
+  width: 240px;
+  background: var(--tarjeta);
+  border-right: 1px solid var(--borde);
+  padding: 24px 16px;
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.marca {
+  padding: 0 10px 18px;
+  border-bottom: 1px solid var(--borde);
+}
+
+.marca-titulo {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--texto);
+  letter-spacing: -0.01em;
+}
+
+.marca-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.nav-lista {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nav-lista a {
+  text-decoration: none;
+  color: var(--muted);
+  padding: 10px 12px;
+  border-radius: 7px;
+  font-weight: 500;
+  transition: all 0.15s ease;
+}
+
+.nav-lista a:hover {
+  background: var(--suave);
+  color: var(--texto);
+}
+
+.nav-lista a.activo {
+  background: var(--principal);
+  color: #ffffff;
+}
+
+/* CONTENIDO PRINCIPAL */
+.contenido {
+  margin-left: 240px;
+  flex: 1;
+  padding: 28px 34px;
+}
+
+.encabezado {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+}
+
+.encabezado h1 {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.encabezado p {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* TARJETAS Y KPIs */
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+  margin-bottom: 22px;
+}
+
+.kpi-card {
+  background: var(--tarjeta);
+  border: 1px solid var(--borde);
+  border-radius: 10px;
+  padding: 18px 20px;
+}
+
+.kpi-card span {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+}
+
+.kpi-card strong {
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.tarjeta {
+  background: var(--tarjeta);
+  border: 1px solid var(--borde);
+  border-radius: 10px;
+  padding: 22px;
+  margin-bottom: 20px;
+}
+
+.tarjeta-titulo {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tarjeta h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+/* FORMULARIOS Y BOTONES */
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 12px;
+}
+
+.fila-acciones {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+input, select {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--borde);
+  border-radius: 7px;
+  background: var(--tarjeta);
+  color: var(--texto);
+  font-size: 13.5px;
+}
+
+input:focus, select:focus {
+  outline: none;
+  border-color: var(--principal);
+}
+
+.btn {
+  padding: 9px 14px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 0.15s ease;
+}
+
+.btn-primario {
+  background: var(--principal);
+  color: #ffffff;
+}
+
+.btn-primario:hover {
+  background: var(--principal-hover);
+}
+
+.btn-secundario {
+  background: var(--suave);
+  color: var(--texto);
+  border-color: var(--borde);
+}
+
+.btn-secundario:hover {
+  background: #e2e8f0;
+}
+
+.btn-simular {
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid #1e293b;
+}
+
+.btn-simular:hover {
+  background: #1e293b;
+}
+
+/* TABLAS */
+.tabla-responsive {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th, td {
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--borde);
+  text-align: left;
+  font-size: 13.5px;
+}
+
+th {
+  background: var(--suave);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+tr:hover td {
+  background: #fafbfd;
+}
+
+td {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ETIQUETAS DISCRETAS */
+.pill {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--suave);
+  border: 1px solid var(--borde);
+  color: var(--texto);
+}
+
+.alerta {
+  background: var(--tarjeta);
+  border: 1px solid var(--borde);
+  border-left: 4px solid var(--principal);
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin-bottom: 18px;
+  font-weight: 500;
+}
+
+@media (max-width: 820px) {
+  .sidebar {
+    position: static;
+    width: 100%;
+    height: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--borde);
+  }
+  .contenido {
+    margin-left: 0;
+    padding: 20px 16px;
+  }
+}
+
+@media print {
+  .sidebar, .encabezado button, .no-imprimir, form {
+    display: none !important;
+  }
+  .contenido {
+    margin-left: 0;
+    padding: 0;
+  }
+  body {
+    background: #ffffff;
+  }
+  .tarjeta {
+    border: none;
+    box-shadow: none;
+    padding: 0;
+  }
+}
+
+
+================================================
+FILE: index.php
+================================================
+<?php
+require_once "conexion.php";
+
+$aviso = "";
+if (isset($_GET["sim"]) && $_GET["sim"] === "ok") {
+    $empSim = $_GET["emp"] ?? "empleado";
+    $aviso = "Simulación completada: se creó a $empSim con su asistencia y cálculo de nómina.";
+} elseif (isset($_GET["sim"]) && $_GET["sim"] === "error") {
+    $aviso = "Error en simulación: " . ($_GET["msg"] ?? "no se pudo completar");
+}
+
+$totalEmp = $conexion->query("SELECT COUNT(*) AS c FROM empleados WHERE estatus = 'activo'")->fetch_assoc()["c"];
+$totalAsis = $conexion->query("SELECT COUNT(*) AS c FROM asistencias")->fetch_assoc()["c"];
+$totalVac = $conexion->query("SELECT COUNT(*) AS c FROM solicitudes_vacaciones WHERE estatus = 'pendiente'")->fetch_assoc()["c"];
+$totalNom = $conexion->query("SELECT IFNULL(SUM(total_neto), 0) AS s FROM nominas WHERE estatus IN ('aprobada','pagada')")->fetch_assoc()["s"];
+$ultimasNom = $conexion->query("
+    SELECT n.*, p.clave_periodo, e.codigo_empleado, CONCAT(e.nombre, ' ', e.apellido_paterno) AS emp, d.nombre AS depto
+    FROM nominas n
+    JOIN periodos_nomina p ON n.id_periodo = p.id_periodo
+    JOIN empleados e ON n.id_empleado = e.id_empleado
+    JOIN departamentos d ON e.id_departamento = d.id_departamento
+    ORDER BY n.id_nomina DESC
+    LIMIT 8
+");
+?>
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Panel RRHH - Inicio</title>
+  <link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="marca">
+      <div class="marca-titulo">Capital Humano</div>
+      <div class="marca-sub">Nómina · Asistencia · Vacaciones</div>
+    </div>
+    <nav class="nav-lista">
+      <a href="index.php" class="activo">Resumen general</a>
+      <a href="empleados.php">Empleados</a>
+      <a href="asistencias.php">Asistencias</a>
+      <a href="vacaciones.php">Vacaciones</a>
+      <a href="nomina.php">Nómina</a>
+      <a href="reportes.php">Reportes PDF</a>
+    </nav>
+  </aside>
+
+  <main class="contenido">
+    <header class="encabezado">
+      <div>
+        <h1>Resumen general</h1>
+        <p>Estado actual de la plantilla, registros de asistencia y nómina</p>
+      </div>
+      <div class="fila-acciones">
+        <a href="simular.php?volver=index.php" class="btn btn-simular">Simular movimientos</a>
+        <a href="reportes.php?tipo=nomina" class="btn btn-secundario">Ver reporte PDF</a>
+      </div>
+    </header>
+
+    <?php if ($aviso): ?>
+      <div class="alerta"><?= htmlspecialchars($aviso) ?></div>
+    <?php endif; ?>
+
+    <section class="kpis">
+      <div class="kpi-card">
+        <span>Empleados activos</span>
+        <strong><?= (int)$totalEmp ?></strong>
+      </div>
+      <div class="kpi-card">
+        <span>Registros de asistencia</span>
+        <strong><?= (int)$totalAsis ?></strong>
+      </div>
+      <div class="kpi-card">
+        <span>Vacaciones pendientes</span>
+        <strong><?= (int)$totalVac ?></strong>
+      </div>
+      <div class="kpi-card">
+        <span>Nómina aprobada / pagada</span>
+        <strong>$<?= number_format((float)$totalNom, 2) ?></strong>
+      </div>
+    </section>
+
+    <section class="tarjeta">
+      <div class="tarjeta-titulo">
+        <h2>Últimos movimientos de nómina</h2>
+      </div>
+      <div class="tabla-responsive">
+        <table>
+          <thead>
+            <tr>
+              <th>Periodo</th>
+              <th>Código</th>
+              <th>Empleado</th>
+              <th>Departamento</th>
+              <th>Neto</th>
+              <th>Estatus</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php while ($r = $ultimasNom->fetch_assoc()): ?>
+            <tr>
+              <td><?= htmlspecialchars($r["clave_periodo"]) ?></td>
+              <td><?= htmlspecialchars($r["codigo_empleado"]) ?></td>
+              <td><?= htmlspecialchars($r["emp"]) ?></td>
+              <td><?= htmlspecialchars($r["depto"]) ?></td>
+              <td><strong>$<?= number_format((float)$r["total_neto"], 2) ?></strong></td>
+              <td><span class="pill"><?= htmlspecialchars($r["estatus"]) ?></span></td>
+            </tr>
+            <?php endwhile; ?>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>
+
+
+================================================
+FILE: nomina.php
+================================================
+<?php
+require_once "conexion.php";
+$mensaje = "";
+
+if (isset($_GET["sim"]) && $_GET["sim"] === "ok") {
+    $mensaje = "Simulación completada: se generaron movimientos de empleado, asistencia y nómina para " . ($_GET["emp"] ?? "un empleado") . ".";
+} elseif (isset($_GET["sim"]) && $_GET["sim"] === "error") {
+    $mensaje = "Error en simulación: " . ($_GET["msg"] ?? "no se pudo completar");
+}
+
+if ($_SERVER["REQUEST_METHOD"] === "POST") {
+    if (isset($_POST["calcular_nomina"])) {
+        $idPeriodo = (int)$_POST["id_periodo"];
+        $periodo = $conexion->query("SELECT * FROM periodos_nomina WHERE id_periodo = $idPeriodo")->fetch_assoc();
+
+        if ($periodo) {
+            $empleados = $conexion->query("SELECT * FROM empleados WHERE estatus = 'activo'");
+            $diasBase = $periodo["tipo_periodo"] === "semanal" ? 7 : ($periodo["tipo_periodo"] === "mensual" ? 30 : 15);
+            $fIni = $conexion->real_escape_string($periodo["fecha_inicio"]);
+            $fFin = $conexion->real_escape_string($periodo["fecha_fin"]);
+
+            while ($emp = $empleados->fetch_assoc()) {
+                $idEmp = (int)$emp["id_empleado"];
+                $faltas = (int)($conexion->query("
+                    SELECT COUNT(*) AS total FROM asistencias
+                    WHERE id_empleado = $idEmp AND fecha BETWEEN '$fIni' AND '$fFin' AND estatus = 'falta'
+                ")->fetch_assoc()["total"] ?? 0);
+
+                $extras = (float)($conexion->query("
+                    SELECT IFNULL(SUM(horas_extra), 0) AS total FROM asistencias
+                    WHERE id_empleado = $idEmp AND fecha BETWEEN '$fIni' AND '$fFin'
+                ")->fetch_assoc()["total"] ?? 0);
+
+                $diasTrab = max(0, $diasBase - $faltas);
+                $sueldo = round($diasTrab * (float)$emp["salario_diario"], 2);
+                $pagoExtra = round($extras * ((float)$emp["salario_diario"] / 8) * 2, 2);
+                $percepciones = round($sueldo + $pagoExtra, 2);
+                $deducciones = round($percepciones * 0.14, 2);
+                $neto = round($percepciones - $deducciones, 2);
+
+                $conexion->query("
+                    INSERT INTO nominas (id_periodo, id_empleado, dias_trabajados, total_percepciones, total_deducciones, total_neto, estatus)
+                    VALUES ($idPeriodo, $idEmp, $diasTrab, $percepciones, $deducciones, $neto, 'aprobada')
+                    ON DUPLICATE KEY UPDATE
+                        dias_trabajados = VALUES(dias_trabajados),
+                        total_percepciones = VALUES(total_percepciones),
+                        total_deducciones = VALUES(total_deducciones),
+                        total_neto = VALUES(total_neto),
+                        estatus = 'aprobada'
+                ");
+            }
+            $mensaje = "Nómina calculada para el periodo " . $periodo["clave_periodo"] . ".";
+        }
+    } elseif (isset($_POST["marcar_pagada"])) {
+        $idNom = (int)$_POST["id_nomina"];
+        $conexion->query("UPDATE nominas SET estatus = 'pagada', fecha_pago = NOW() WHERE id_nomina = $idNom");
+        $mensaje = "Nómina marcada como pagada.";
+    }
+}
+
+$periodos = $conexion->query("SELECT * FROM periodos_nomina ORDER BY id_periodo DESC");
+$nominas = $conexion->query("
+    SELECT n.*, p.clave_periodo, e.codigo_empleado, CONCAT(e.nombre, ' ', e.apellido_paterno) AS emp
+    FROM nominas n
+    JOIN periodos_nomina p ON n.id_periodo = p.id_periodo
+    JOIN empleados e ON n.id_empleado = e.id_empleado
+    ORDER BY n.id_nomina DESC
+");
+?>
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Nómina - Capital Humano</title>
+  <link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="marca">
+      <div class="marca-titulo">Capital Humano</div>
+      <div class="marca-sub">Nómina · Asistencia · Vacaciones</div>
+    </div>
+    <nav class="nav-lista">
+      <a href="index.php">Resumen general</a>
+      <a href="empleados.php">Empleados</a>
+      <a href="asistencias.php">Asistencias</a>
+      <a href="vacaciones.php">Vacaciones</a>
+      <a href="nomina.php" class="activo">Nómina</a>
+      <a href="reportes.php">Reportes PDF</a>
+    </nav>
+  </aside>
+
+  <main class="contenido">
+    <header class="encabezado">
+      <div>
+        <h1>Cálculo de nómina</h1>
+        <p>Procesamiento por periodo, percepciones, deducciones y pagos</p>
+      </div>
+      <div class="fila-acciones">
+        <a href="simular.php?volver=nomina.php" class="btn btn-simular">Simular movimientos</a>
+      </div>
+    </header>
+
+    <?php if ($mensaje): ?>
+      <div class="alerta"><?= htmlspecialchars($mensaje) ?></div>
+    <?php endif; ?>
+
+    <section class="tarjeta">
+      <div class="tarjeta-titulo">
+        <h2>Calcular nómina por periodo</h2>
+      </div>
+      <form method="POST" class="fila-acciones">
+        <input type="hidden" name="calcular_nomina" value="1">
+        <select name="id_periodo" required style="max-width: 340px;">
+          <?php while ($p = $periodos->fetch_assoc()): ?>
+            <option value="<?= $p['id_periodo'] ?>"><?= htmlspecialchars($p['clave_periodo'] . ' (' . $p['fecha_inicio'] . ' a ' . $p['fecha_fin'] . ')') ?></option>
+          <?php endwhile; ?>
+        </select>
+        <button type="submit" class="btn btn-primario">Calcular nómina</button>
+      </form>
+    </section>
+
+    <section class="tarjeta">
+      <div class="tarjeta-titulo">
+        <h2>Nóminas generadas</h2>
+      </div>
+      <div class="tabla-responsive">
+        <table>
+          <thead>
+            <tr>
+              <th>Periodo</th><th>Empleado</th><th>Días</th><th>Percepciones</th><th>Deducciones</th><th>Neto</th><th>Estatus</th><th>Acción</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php while ($n = $nominas->fetch_assoc()): ?>
+            <tr>
+              <td><?= htmlspecialchars($n['clave_periodo']) ?></td>
+              <td><?= htmlspecialchars($n['codigo_empleado'] . ' - ' . $n['emp']) ?></td>
+              <td><?= $n['dias_trabajados'] ?></td>
+              <td>$<?= number_format((float)$n['total_percepciones'], 2) ?></td>
+              <td>$<?= number_format((float)$n['total_deducciones'], 2) ?></td>
+              <td><strong>$<?= number_format((float)$n['total_neto'], 2) ?></strong></td>
+              <td><span class="pill"><?= htmlspecialchars($n['estatus']) ?></span></td>
+              <td>
+                <?php if ($n['estatus'] !== 'pagada'): ?>
+                  <form method="POST" style="display:inline;">
+                    <input type="hidden" name="marcar_pagada" value="1">
+                    <input type="hidden" name="id_nomina" value="<?= $n['id_nomina'] ?>">
+                    <button type="submit" class="btn btn-secundario">Marcar pagada</button>
+                  </form>
+                <?php else: ?>
+                  <span class="pill">Pagada</span>
+                <?php endif; ?>
+              </td>
+            </tr>
+            <?php endwhile; ?>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>
+
+
+================================================
+FILE: reportes.php
+================================================
+<?php
+require_once "conexion.php";
+$tipo = $_GET['tipo'] ?? 'nomina';
+$aviso = "";
+
+if (isset($_GET["sim"]) && $_GET["sim"] === "ok") {
+    $aviso = "Simulación completada: se agregaron movimientos para " . ($_GET["emp"] ?? "un empleado") . ".";
+}
+?>
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Reportes PDF - Capital Humano</title>
+  <link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="marca">
+      <div class="marca-titulo">Capital Humano</div>
+      <div class="marca-sub">Nómina · Asistencia · Vacaciones</div>
+    </div>
+    <nav class="nav-lista">
+      <a href="index.php">Resumen general</a>
+      <a href="empleados.php">Empleados</a>
+      <a href="asistencias.php">Asistencias</a>
+      <a href="vacaciones.php">Vacaciones</a>
+      <a href="nomina.php">Nómina</a>
+      <a href="reportes.php" class="activo">Reportes PDF</a>
+    </nav>
+  </aside>
+
+  <main class="contenido">
+    <header class="encabezado">
+      <div>
+        <h1>Reportes y exportación PDF</h1>
+        <p>Consulta y guarda como PDF la información de nómina, asistencia o vacaciones</p>
+      </div>
+      <div class="fila-acciones">
+        <a href="simular.php?volver=reportes.php" class="btn btn-simular">Simular movimientos</a>
+        <button type="button" onclick="window.print()" class="btn btn-primario">Guardar / Imprimir PDF</button>
+      </div>
+    </header>
+
+    <?php if ($aviso): ?>
+      <div class="alerta"><?= htmlspecialchars($aviso) ?></div>
+    <?php endif; ?>
+
+    <section class="tarjeta">
+      <div class="tarjeta-titulo">
+        <h2>Seleccionar reporte</h2>
+        <div class="fila-acciones no-imprimir">
+          <a href="reportes.php?tipo=nomina" class="btn <?= $tipo === 'nomina' ? 'btn-primario' : 'btn-secundario' ?>">Nómina</a>
+          <a href="reportes.php?tipo=asistencias" class="btn <?= $tipo === 'asistencias' ? 'btn-primario' : 'btn-secundario' ?>">Asistencias</a>
+          <a href="reportes.php?tipo=vacaciones" class="btn <?= $tipo === 'vacaciones' ? 'btn-primario' : 'btn-secundario' ?>">Vacaciones</a>
+        </div>
+      </div>
+
+      <div class="tabla-responsive">
+        <?php if ($tipo === 'asistencias'): ?>
+          <table>
+            <thead>
+              <tr><th>Fecha</th><th>Empleado</th><th>Entrada</th><th>Salida</th><th>Retardo</th><th>H. Extra</th><th>Estatus</th></tr>
+            </thead>
+            <tbody>
+              <?php
+              $res = $conexion->query("SELECT a.*, CONCAT(e.nombre,' ',e.apellido_paterno) AS emp FROM asistencias a JOIN empleados e ON a.id_empleado=e.id_empleado ORDER BY a.fecha DESC");
+              while ($r = $res->fetch_assoc()):
+              ?>
+              <tr>
+                <td><?= $r['fecha'] ?></td>
+                <td><?= htmlspecialchars($r['emp']) ?></td>
+                <td><?= $r['hora_entrada'] ?: '-' ?></td>
+                <td><?= $r['hora_salida'] ?: '-' ?></td>
+                <td><?= (int)$r['minutos_retardo'] ?> min</td>
+                <td><?= $r['horas_extra'] ?></td>
+                <td><span class="pill"><?= htmlspecialchars($r['estatus']) ?></span></td>
+              </tr>
+              <?php endwhile; ?>
+            </tbody>
+          </table>
+        <?php elseif ($tipo === 'vacaciones'): ?>
+          <table>
+            <thead>
+              <tr><th>Empleado</th><th>Año</th><th>Asignados</th><th>Tomados</th><th>Pendientes</th><th>Disponibles</th></tr>
+            </thead>
+            <tbody>
+              <?php
+              $res = $conexion->query("SELECT s.*, CONCAT(e.nombre,' ',e.apellido_paterno) AS emp, (s.dias_asignados - s.dias_tomados - s.dias_pendientes_aprobacion) AS disp FROM saldos_vacaciones s JOIN empleados e ON s.id_empleado=e.id_empleado");
+              while ($r = $res->fetch_assoc()):
+              ?>
+              <tr>
+                <td><?= htmlspecialchars($r['emp']) ?></td>
+                <td><?= $r['anio_periodo'] ?></td>
+                <td><?= $r['dias_asignados'] ?></td>
+                <td><?= $r['dias_tomados'] ?></td>
+                <td><?= $r['dias_pendientes_aprobacion'] ?></td>
+                <td><strong><?= $r['disp'] ?></strong></td>
+              </tr>
+              <?php endwhile; ?>
+            </tbody>
+          </table>
+        <?php else: ?>
+          <table>
+            <thead>
+              <tr><th>Periodo</th><th>Empleado</th><th>Días</th><th>Percepciones</th><th>Deducciones</th><th>Neto</th><th>Estatus</th></tr>
+            </thead>
+            <tbody>
+              <?php
+              $res = $conexion->query("SELECT n.*, p.clave_periodo, CONCAT(e.nombre,' ',e.apellido_paterno) AS emp FROM nominas n JOIN periodos_nomina p ON n.id_periodo=p.id_periodo JOIN empleados e ON n.id_empleado=e.id_empleado ORDER BY n.id_nomina DESC");
+              while ($r = $res->fetch_assoc()):
+              ?>
+              <tr>
+                <td><?= htmlspecialchars($r['clave_periodo']) ?></td>
+                <td><?= htmlspecialchars($r['emp']) ?></td>
+                <td><?= $r['dias_trabajados'] ?></td>
+                <td>$<?= number_format((float)$r['total_percepciones'], 2) ?></td>
+                <td>$<?= number_format((float)$r['total_deducciones'], 2) ?></td>
+                <td><strong>$<?= number_format((float)$r['total_neto'], 2) ?></strong></td>
+                <td><span class="pill"><?= htmlspecialchars($r['estatus']) ?></span></td>
+              </tr>
+              <?php endwhile; ?>
+            </tbody>
+          </table>
+        <?php endif; ?>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>
+
+
+================================================
+FILE: simular.php
+================================================
+<?php
+require_once "conexion.php";
+
+$volver = $_GET["volver"] ?? "index.php";
+$permitidos = ["index.php", "empleados.php", "asistencias.php", "nomina.php", "vacaciones.php", "reportes.php"];
+if (!in_array($volver, $permitidos, true)) {
+    $volver = "index.php";
+}
+
+$conexion->begin_transaction();
+try {
+    // 1. Obtener departamento y puesto válidos
+    $puestoRow = $conexion->query("SELECT id_puesto, id_departamento, salario_base_mensual FROM puestos WHERE activo = TRUE ORDER BY id_puesto ASC LIMIT 1")->fetch_assoc();
+    if (!$puestoRow) {
+        throw new Exception("No hay puestos activos registrados.");
+    }
+
+    // 2. Generar un empleado simulado único
+    $sufijo = rand(100, 999) . substr((string)time(), -3);
+    $codigo = "SIM-" . $sufijo;
+    $nombres = ["Elena", "Mateo", "Camila", "Sebastián", "Andrea", "Emiliano"];
+    $apellidos = ["Ríos", "Navarro", "Mendoza", "Delgado", "Vargas", "Castro"];
+    $nombre = $nombres[array_rand($nombres)];
+    $paterno = $apellidos[array_rand($apellidos)];
+    $email = strtolower($nombre . "." . $paterno . "." . $sufijo . "@simulacion.local");
+    $rfc = "SIM" . substr((string)rand(100000, 999999), 0, 6) . "S" . substr($sufijo, -2);
+    $nss = "99" . str_pad((string)rand(100000000, 999999999), 9, "0", STR_PAD_LEFT);
+    $fechaIngreso = date("Y-m-d");
+    $idDepto = (int)$puestoRow["id_departamento"];
+    $idPuesto = (int)$puestoRow["id_puesto"];
+    $salarioDiario = round(((float)$puestoRow["salario_base_mensual"]) / 30, 2);
+
+    $stmtEmp = $conexion->prepare("
+        INSERT INTO empleados (
+            codigo_empleado, nombre, apellido_paterno, apellido_materno,
+            email, telefono, rfc, nss, fecha_ingreso, fecha_baja,
+            id_departamento, id_puesto, salario_diario, estatus
+        ) VALUES (?, ?, ?, 'Simulado', ?, '5500000000', ?, ?, ?, NULL, ?, ?, ?, 'activo')
+    ");
+    $stmtEmp->bind_param("sssssssiid", $codigo, $nombre, $paterno, $email, $rfc, $nss, $fechaIngreso, $idDepto, $idPuesto, $salarioDiario);
+    $stmtEmp->execute();
+    $idEmpleado = (int)$conexion->insert_id;
+
+    // Saldo inicial de vacaciones para el año actual
+    $anioActual = (int)date("Y");
+    $stmtSaldo = $conexion->prepare("
+        INSERT INTO saldos_vacaciones (id_empleado, anio_periodo, dias_asignados, dias_tomados, dias_pendientes_aprobacion)
+        VALUES (?, ?, 12.00, 0.00, 0.00)
+    ");
+    $stmtSaldo->bind_param("ii", $idEmpleado, $anioActual);
+    $stmtSaldo->execute();
+
+    // 3. Obtener un periodo de nómina existente (o crear uno si no existe)
+    $periodo = $conexion->query("SELECT * FROM periodos_nomina ORDER BY id_periodo DESC LIMIT 1")->fetch_assoc();
+    if (!$periodo) {
+        $clave = date("Y-m") . "-SIM";
+        $ini = date("Y-m-01");
+        $fin = date("Y-m-15");
+        $pago = date("Y-m-15");
+        $conexion->query("
+            INSERT INTO periodos_nomina (clave_periodo, tipo_periodo, fecha_inicio, fecha_fin, fecha_pago, estatus)
+            VALUES ('$clave', 'quincenal', '$ini', '$fin', '$pago', 'abierto')
+        ");
+        $periodo = $conexion->query("SELECT * FROM periodos_nomina WHERE id_periodo = " . (int)$conexion->insert_id)->fetch_assoc();
+    }
+
+    $idPeriodo = (int)$periodo["id_periodo"];
+    $fechaAsis = $periodo["fecha_inicio"];
+    $horasExtra = [0.00, 1.00, 2.00][array_rand([0, 1, 2])];
+    $estatusAsis = $horasExtra > 0 ? "puntual" : ["puntual", "retardo"][array_rand([0, 1])];
+    $retardo = $estatusAsis === "retardo" ? 10 : 0;
+
+    $stmtAsis = $conexion->prepare("
+        INSERT INTO asistencias (id_empleado, fecha, hora_entrada, hora_salida, minutos_retardo, horas_extra, estatus, observaciones)
+        VALUES (?, ?, '09:00:00', '18:00:00', ?, ?, ?, 'Movimiento generado por simulación')
+    ");
+    $stmtAsis->bind_param("isids", $idEmpleado, $fechaAsis, $retardo, $horasExtra, $estatusAsis);
+    $stmtAsis->execute();
+
+    // 4. Calcular y registrar nómina para ese empleado en el periodo
+    $diasBase = $periodo["tipo_periodo"] === "semanal" ? 7 : ($periodo["tipo_periodo"] === "mensual" ? 30 : 15);
+    $sueldo = round($diasBase * $salarioDiario, 2);
+    $pagoExtra = round($horasExtra * ($salarioDiario / 8) * 2, 2);
+    $percepciones = round($sueldo + $pagoExtra, 2);
+    $deducciones = round($percepciones * 0.14, 2);
+    $neto = round($percepciones - $deducciones, 2);
+
+    $stmtNom = $conexion->prepare("
+        INSERT INTO nominas (id_periodo, id_empleado, dias_trabajados, total_percepciones, total_deducciones, total_neto, estatus)
+        VALUES (?, ?, ?, ?, ?, ?, 'aprobada')
+    ");
+    $diasFloat = (float)$diasBase;
+    $stmtNom->bind_param("iidddd", $idPeriodo, $idEmpleado, $diasFloat, $percepciones, $deducciones, $neto);
+    $stmtNom->execute();
+
+    $conexion->commit();
+    header("Location: " . $volver . "?sim=ok&emp=" . urlencode($codigo . " " . $nombre . " " . $paterno));
+    exit;
+} catch (Throwable $e) {
+    $conexion->rollback();
+    header("Location: " . $volver . "?sim=error&msg=" . urlencode($e->getMessage()));
+    exit;
+}
+
+
+================================================
+FILE: vacaciones.php
+================================================
+<?php
+require_once "conexion.php";
+$mensaje = "";
+
+if (isset($_GET["sim"]) && $_GET["sim"] === "ok") {
+    $mensaje = "Simulación completada: se agregó " . ($_GET["emp"] ?? "un empleado") . " con su saldo de vacaciones y movimientos.";
+} elseif (isset($_GET["sim"]) && $_GET["sim"] === "error") {
+    $mensaje = "Error en simulación: " . ($_GET["msg"] ?? "no se pudo completar");
+}
+
+if ($_SERVER["REQUEST_METHOD"] === "POST") {
+    if (isset($_POST["crear_solicitud"])) {
+        $idEmp = (int)$_POST["id_empleado"];
+        $inicio = $_POST["fecha_inicio"];
+        $fin = $_POST["fecha_fin"];
+        $dias = (float)$_POST["dias_solicitados"];
+        $motivo = trim($_POST["motivo"]) ?: null;
+
+        $conexion->begin_transaction();
+        try {
+            $upd = $conexion->prepare("
+                UPDATE saldos_vacaciones
+                SET dias_pendientes_aprobacion = dias_pendientes_aprobacion + ?
+                WHERE id_empleado = ? AND anio_periodo = YEAR(?)
+            ");
+            $upd->bind_param("dis", $dias, $idEmp, $inicio);
+            if (!$upd->execute() || $conexion->affected_rows === 0) {
+                throw new Exception("No hay saldo registrado o los días superan el límite disponible.");
+            }
+
+            $ins = $conexion->prepare("
+                INSERT INTO solicitudes_vacaciones (id_empleado, fecha_inicio, fecha_fin, dias_solicitados, motivo)
+                VALUES (?, ?, ?, ?, ?)
+            ");
+            $ins->bind_param("issds", $idEmp, $inicio, $fin, $dias, $motivo);
+            $ins->execute();
+
+            $conexion->commit();
+            $mensaje = "Solicitud de vacaciones registrada.";
+        } catch (Throwable $e) {
+            $conexion->rollback();
+            $mensaje = "Error: " . $e->getMessage();
+        }
+    } elseif (isset($_POST["resolver_solicitud"])) {
+        $idSol = (int)$_POST["id_solicitud"];
+        $accion = $_POST["accion"];
+
+        $conexion->begin_transaction();
+        try {
+            $sol = $conexion->query("SELECT * FROM solicitudes_vacaciones WHERE id_solicitud = $idSol FOR UPDATE")->fetch_assoc();
+            if ($sol && $sol["estatus"] === "pendiente") {
+                $dias = (float)$sol["dias_solicitados"];
+                $idEmp = (int)$sol["id_empleado"];
+                $anio = date("Y", strtotime($sol["fecha_inicio"]));
+
+                if ($accion === "aprobada") {
+                    $conexion->query("
+                        UPDATE saldos_vacaciones
+                        SET dias_pendientes_aprobacion = dias_pendientes_aprobacion - $dias,
+                            dias_tomados = dias_tomados + $dias
+                        WHERE id_empleado = $idEmp AND anio_periodo = $anio
+                    ");
+                } else {
+                    $conexion->query("
+                        UPDATE saldos_vacaciones
+                        SET dias_pendientes_aprobacion = dias_pendientes_aprobacion - $dias
+                        WHERE id_empleado = $idEmp AND anio_periodo = $anio
+                    ");
+                }
+
+                $stmt = $conexion->prepare("UPDATE solicitudes_vacaciones SET estatus = ?, fecha_resolucion = NOW() WHERE id_solicitud = ?");
+                $stmt->bind_param("si", $accion, $idSol);
+                $stmt->execute();
+            }
+            $conexion->commit();
+            $mensaje = "Solicitud actualizada a: $accion.";
+        } catch (Throwable $e) {
+            $conexion->rollback();
+            $mensaje = "Error al resolver: " . $e->getMessage();
+        }
+    }
+}
+
+$empleados = $conexion->query("SELECT id_empleado, codigo_empleado, nombre, apellido_paterno FROM empleados WHERE estatus = 'activo' ORDER BY id_empleado ASC");
+$solicitudes = $conexion->query("
+    SELECT sv.*, e.codigo_empleado, CONCAT(e.nombre, ' ', e.apellido_paterno) AS emp
+    FROM solicitudes_vacaciones sv
+    JOIN empleados e ON sv.id_empleado = e.id_empleado
+    ORDER BY sv.id_solicitud DESC
+");
+$saldos = $conexion->query("
+    SELECT s.*, e.codigo_empleado, CONCAT(e.nombre, ' ', e.apellido_paterno) AS emp,
+           (s.dias_asignados - s.dias_tomados - s.dias_pendientes_aprobacion) AS disponibles
+    FROM saldos_vacaciones s
+    JOIN empleados e ON s.id_empleado = e.id_empleado
+    ORDER BY e.id_empleado ASC
+");
+?>
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Vacaciones - Capital Humano</title>
+  <link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="marca">
+      <div class="marca-titulo">Capital Humano</div>
+      <div class="marca-sub">Nómina · Asistencia · Vacaciones</div>
+    </div>
+    <nav class="nav-lista">
+      <a href="index.php">Resumen general</a>
+      <a href="empleados.php">Empleados</a>
+      <a href="asistencias.php">Asistencias</a>
+      <a href="vacaciones.php" class="activo">Vacaciones</a>
+      <a href="nomina.php">Nómina</a>
+      <a href="reportes.php">Reportes PDF</a>
+    </nav>
+  </aside>
+
+  <main class="contenido">
+    <header class="encabezado">
+      <div>
+        <h1>Vacaciones y saldos</h1>
+        <p>Solicitudes, autorización y días disponibles por periodo</p>
+      </div>
+      <div class="fila-acciones">
+        <a href="simular.php?volver=vacaciones.php" class="btn btn-simular">Simular movimientos</a>
+      </div>
+    </header>
+
+    <?php if ($mensaje): ?>
+      <div class="alerta"><?= htmlspecialchars($mensaje) ?></div>
+    <?php endif; ?>
+
+    <section class="tarjeta">
+      <div class="tarjeta-titulo">
+        <h2>Solicitar vacaciones</h2>
+      </div>
+      <form method="POST" class="form-grid">
+        <input type="hidden" name="crear_solicitud" value="1">
+        <select name="id_empleado" required>
+          <option value="">Empleado...</option>
+          <?php while ($e = $empleados->fetch_assoc()): ?>
+            <option value="<?= $e['id_empleado'] ?>"><?= htmlspecialchars($e['codigo_empleado'] . ' - ' . $e['nombre'] . ' ' . $e['apellido_paterno']) ?></option>
+          <?php endwhile; ?>
+        </select>
+        <input type="date" name="fecha_inicio" required>
+        <input type="date" name="fecha_fin" required>
+        <input type="number" step="0.5" min="0.5" name="dias_solicitados" placeholder="Días" required>
+        <input type="text" name="motivo" placeholder="Motivo">
+        <button type="submit" class="btn btn-primario">Solicitar</button>
+      </form>
+    </section>
+
+    <section class="tarjeta">
+      <div class="tarjeta-titulo">
+        <h2>Solicitudes de vacaciones</h2>
+      </div>
+      <div class="tabla-responsive">
+        <table>
+          <thead>
+            <tr>
+              <th>Empleado</th><th>Inicio</th><th>Fin</th><th>Días</th><th>Motivo</th><th>Estatus</th><th>Acción</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php while ($s = $solicitudes->fetch_assoc()): ?>
+            <tr>
+              <td><?= htmlspecialchars($s['codigo_empleado'] . ' - ' . $s['emp']) ?></td>
+              <td><?= $s['fecha_inicio'] ?></td>
+              <td><?= $s['fecha_fin'] ?></td>
+              <td><?= $s['dias_solicitados'] ?></td>
+              <td><?= htmlspecialchars($s['motivo'] ?? '-') ?></td>
+              <td><span class="pill"><?= htmlspecialchars($s['estatus']) ?></span></td>
+              <td>
+                <?php if ($s['estatus'] === 'pendiente'): ?>
+                  <form method="POST" class="fila-acciones">
+                    <input type="hidden" name="resolver_solicitud" value="1">
+                    <input type="hidden" name="id_solicitud" value="<?= $s['id_solicitud'] ?>">
+                    <button type="submit" name="accion" value="aprobada" class="btn btn-primario">Aprobar</button>
+                    <button type="submit" name="accion" value="rechazada" class="btn btn-secundario">Rechazar</button>
+                  </form>
+                <?php else: ?>
+                  -
+                <?php endif; ?>
+              </td>
+            </tr>
+            <?php endwhile; ?>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="tarjeta">
+      <div class="tarjeta-titulo">
+        <h2>Saldos de vacaciones</h2>
+      </div>
+      <div class="tabla-responsive">
+        <table>
+          <thead>
+            <tr>
+              <th>Código</th><th>Empleado</th><th>Año</th><th>Asignados</th><th>Tomados</th><th>Pendientes</th><th>Disponibles</th>
+            </tr>
+          </thead>
+          <tbody>
+            <?php while ($sd = $saldos->fetch_assoc()): ?>
+            <tr>
+              <td><strong><?= htmlspecialchars($sd['codigo_empleado']) ?></strong></td>
+              <td><?= htmlspecialchars($sd['emp']) ?></td>
+              <td><?= $sd['anio_periodo'] ?></td>
+              <td><?= $sd['dias_asignados'] ?></td>
+              <td><?= $sd['dias_tomados'] ?></td>
+              <td><?= $sd['dias_pendientes_aprobacion'] ?></td>
+              <td><strong><?= $sd['disponibles'] ?></strong></td>
+            </tr>
+            <?php endwhile; ?>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>
+
